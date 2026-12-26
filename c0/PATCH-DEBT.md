@@ -25,9 +25,11 @@ Every line we change inside an upstream file. Only allowed to go down. Our own c
 | `ui/review/live.js` (idle) | 19 (12 added, 7 removed) | Request frames only during playback or a pending seek. Reset the FPS sample on play and report pause immediately. | not yet |
 | `ui/review/live.test.js` (idle) | 34 (33 added, 1 removed) | Check idle frames, seek fallback, playback, audio, speed, reload, end and status transitions. | not yet |
 | `ui/review/mixer.js` (idle) | 22 (17 added, 5 removed) | Suspend Web Audio and stop both channel timers on pause or when switching back to built audio. Resume with playback. | not yet |
+| `ui/review/mixer.js` (wake) | 11 (8 added, 3 removed) | Wait for the audio clock and clip decoding before planning from the current picture. Suppress switch errors only after teardown. | not yet |
 
-Recorded subtotal: 325 lines in 16 files (2026-12-26). The five idle rows add 45 production and 79 test lines.
-The earlier review encoder and project card changes (`835ff62`, `3af9555`) add another 82 upstream lines across five files, bringing this branch to 407 lines in 19 files.
+Recorded subtotal: 336 lines in 16 files (2026-12-26). The idle and wake rows add 56 production and 79 test lines.
+The delayed audio wake tests live in a new file, `ui/review/mixer.test.js` (no upstream line).
+The earlier review encoder and project card changes (`835ff62`, `3af9555`) add another 82 upstream lines across five files, bringing this branch to 418 lines in 19 files.
 Hosted mode also refuses to start without its socket (in `server/c0-hosted.js`, no upstream line).
 The host theme bridge is ours and lives in new files: `ui/c0-theme.js` and `ui/c0-theme.test.js` (no upstream line).
 The HyperFrames adapter is ours: `server/c0-hyperframes.js`, `ui/c0-hyperframes.js` and their tests (no upstream line).

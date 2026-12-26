@@ -169,9 +169,12 @@ export function createMixer({ media, projectId, live, dur, range, clips, clipUrl
     scheduleClips();
   }
   // A connected compressor keeps processing silence even when every stem is paused.
+  let audioSwitch, destroyed = false;
   function setRunning(on) {
     if (on && timer) return;
-    (on ? ac.resume() : ac.suspend()).catch(e => toast('Could not switch mixer playback: ' + e.message, true));
+    audioSwitch = (on ? ac.resume() : ac.suspend()).catch(e => {
+      if (!destroyed) toast('Could not switch mixer playback: ' + e.message, true);
+    });
     if (on) {
       timer = setInterval(() => sync(false), 500); envTimer = setInterval(applyEnv, 50);
     } else {
@@ -219,8 +222,9 @@ export function createMixer({ media, projectId, live, dur, range, clips, clipUrl
     if (!active || !ac || media.paused) return;
     for (const c of clips() || []) {
       if (c.mute || !c.src) continue;
-      buffer(c.src).then((buf) => {
-        if (!buf || my !== schedTok || !active || media.paused) return;
+      // Decode during wake, but plan against the picture only once the audio clock advances.
+      Promise.all([buffer(c.src), audioSwitch]).then(([buf]) => {
+        if (!buf || my !== schedTok || !active || media.paused || ac.state !== 'running') return;
         const rate = media.playbackRate || 1, P = clipPlan(c, +media.currentTime || 0, rate, buf.duration, dur()); if (!P) return;
         const s = ac.createBufferSource(), g = ac.createGain(), when = ac.currentTime + 0.03 + P.delay;
         s.buffer = buf; s.playbackRate.value = rate;
@@ -424,6 +428,7 @@ export function createMixer({ media, projectId, live, dur, range, clips, clipUrl
     flush,
     onChange(cb) { subs.push(cb); return () => { const i = subs.indexOf(cb); if (i >= 0) subs.splice(i, 1); }; },
     destroy() {
+      destroyed = true;
       clearTimeout(saveTimer); if (pend.size) flush();
       if (active) stop(); for (const a of audios.values()) { a.pause(); a.removeAttribute('src'); } audios.clear();
       try { ac?.close(); } catch { } views.clear(); subs.length = 0;
