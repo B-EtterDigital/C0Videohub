@@ -34,7 +34,7 @@ function harness({ ready = true } = {}) {
     paused: true, ended: false, seeking: false, readyState: 4, currentTime: 0, duration: 120,
     volume: 1, muted: false, playbackRate: 1, playCount: 0,
     play() { this.paused = false; this.playCount++; return Promise.resolve(); },
-    pause() { this.paused = true; }, removeAttribute() {}, load() {},
+    pause() { this.paused = true; }, addEventListener() {}, removeAttribute() {}, load() {},
   };
   const h = (tag, attrs = {}) => {
     if (tag === 'audio') return Object.assign(audio, attrs);
@@ -212,4 +212,36 @@ test('reload respects pausing during load and destroy cancels delayed play, seek
   assert.equal(h.timeouts.size, 0); assert.equal(h.intervals.size, 0); assert.equal(h.animationFrames.size, 0);
   assert.equal(h.draws.length, draws); assert.equal(h.audio.playCount, 1); assert.equal(h.src.paused, true);
   assert.equal(h.src.snap(20), null); assert.equal(h.iframes.at(-1).removed, true);
+});
+
+test('paused live source sleeps between seeks and wakes for playback, audio, rate and reload', async () => {
+  const h = harness(), { src, animationFrames } = h;
+  assert.equal(animationFrames.size, 0);
+  src.currentTime = 1; src.currentTime = 2;
+  assert.equal(animationFrames.size, 1);
+  h.frame(); assert.deepEqual(h.draws, [0, 2]); assert.equal(animationFrames.size, 0);
+  src.currentTime = 3; h.advance(150, true);
+  assert.equal(h.visibleAt, 3); assert.equal(animationFrames.size, 0);
+  await src.play(); h.advance(100); h.frame(); assert.equal(h.visibleAt, 3.1);
+  src.setAudio('/new.wav'); h.advance(100); h.frame();
+  assert.equal(h.visibleAt, 3.2); assert.equal(h.audio.paused, false);
+  src.playbackRate = 2; h.advance(500); h.frame(); assert.equal(h.visibleAt, 4.2);
+  src.reload(); assert.equal(animationFrames.size, 0);
+  h.makeReady(); assert.equal(h.draws.at(-1), 4.2);
+  h.advance(50, true); h.advance(500); h.frame(); assert.equal(h.visibleAt, 5.2);
+  let ended = 0; src.addEventListener('ended', () => ended++);
+  h.advance(60000); h.frame();
+  assert.equal(ended, 1); assert.equal(h.visibleAt, 120); assert.equal(animationFrames.size, 0);
+  src.destroy();
+});
+
+test('live status measures playing fps after idle and reports pause immediately', async () => {
+  const h = harness(); h.advance(30000); await h.src.play();
+  for (let i = 0; i < 11; i++) { h.advance(100); h.frame(); }
+  assert.equal(h.statuses.at(-1).state, 'playing');
+  assert.equal(h.statuses.at(-1).fps, 10);
+  h.src.pause();
+  assert.equal(h.statuses.at(-1).state, 'paused');
+  assert.equal(h.animationFrames.size, 0);
+  h.src.destroy();
 });

@@ -124,7 +124,9 @@ export function fitRow(row, { more, host }) {
   const ro = new ResizeObserver(later); ro.observe(row);
   // the app shows/hides buttons and changes their text (render progress): refit on those too; text changes inside a
   // [data-fit-static] element (fixed width, e.g. the transport's timecode, rewritten every frame) never refit
-  const isStatic = r => r.type !== 'attributes' && !!(r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest?.('[data-fit-static]');
+  // Ignore our own more.hidden writes, even in a batch that also contains app changes.
+  const isStatic = r => r.type === 'attributes' ? r.target === more
+    : !!(r.target.nodeType === 1 ? r.target : r.target.parentElement)?.closest?.('[data-fit-static]');
   const mo = new MutationObserver(recs => { if (recs.some(r => !isStatic(r))) later(); });
   mo.observe(row, { childList: true, subtree: true, attributes: true, attributeFilter: ['hidden'], characterData: true });
   later();

@@ -19,6 +19,7 @@ export function createLiveSource(info, { onStatus } = {}) {
   function clearSeek() {
     ++seekVersion; clearTimeout(seekTimer); seekTimer = 0;
     seeking = false; need = false;
+    if (paused && raf) { cancelAnimationFrame(raf); raf = 0; }
   }
 
   function load() {
@@ -83,7 +84,7 @@ export function createLiveSource(info, { onStatus } = {}) {
     draw();
     // A frame callback can request another seek; only complete the one just presented.
     if (pending && version === seekVersion && ready) {
-      seeking = false; need = false; clearTimeout(seekTimer); seekTimer = 0;
+      clearSeek();
       fire('seeked'); fire('timeupdate');
     }
   }
@@ -98,18 +99,21 @@ export function createLiveSource(info, { onStatus } = {}) {
     if (audio.paused || audio.ended || audio.seeking || audio.readyState < 2) return;
     if (t < (audio.duration || Infinity) - 0.3 && Math.abs(audio.currentTime - t) > 0.2) try { audio.currentTime = t; } catch { }
   }
+  function wake() {
+    if (ready && !raf && (!paused || need)) raf = requestAnimationFrame(loop);
+  }
   function loop() {
+    raf = 0;
     if (destroyed) return;
-    raf = requestAnimationFrame(loop);
     if (!paused) {
       t = Math.min(info.dur, clock()); syncAudio();
       present(); if (frames % 6 === 0) fire('timeupdate');
       if (t >= info.dur - 1e-3) { pause(); fire('ended'); }
     } else if (need) { present(); }
     const now = performance.now();
-    if (now - fpsAt > 1000) { status({ state: paused ? 'paused' : 'playing', fps: Math.round(frames * 1000 / (now - fpsAt)), drawMs: Math.round(drawMs) }); frames = 0; fpsAt = now; }
+    if (!paused && now - fpsAt > 1000) { status({ state: 'playing', fps: Math.round(frames * 1000 / (now - fpsAt)), drawMs: Math.round(drawMs) }); frames = 0; fpsAt = now; }
+    wake();
   }
-  raf = requestAnimationFrame(loop);
 
   function play() {
     if (destroyed) return Promise.resolve();
@@ -118,6 +122,7 @@ export function createLiveSource(info, { onStatus } = {}) {
     wantPlay = false;
     if (t >= info.dur - 1e-3) t = 0;
     paused = false; base = { t, at: performance.now() };
+    fpsAt = base.at; frames = 0; wake();
     if (audio) { try { audio.currentTime = t; audio.playbackRate = rate; } catch { } audio.play().catch(() => { }); }
     fire('play'); return Promise.resolve();
   }
@@ -135,7 +140,7 @@ export function createLiveSource(info, { onStatus } = {}) {
     t = at; paused = true; base = { t, at: performance.now() }; clearSeek();
     audio?.pause(); if (audio) try { audio.currentTime = t; } catch { }
     if (displayedTime !== t) draw();
-    if (wasPlaying) fire('pause');
+    if (wasPlaying) { status({ state: 'paused' }); fire('pause'); }
     fire('timeupdate');
   }
 
@@ -173,7 +178,7 @@ export function createLiveSource(info, { onStatus } = {}) {
       if (destroyed) return;
       t = clampTime(v); base = { t, at: performance.now() };
       if (audio) try { audio.currentTime = t; } catch { }
-      seeking = true; need = true; const version = ++seekVersion; clearTimeout(seekTimer);
+      seeking = true; need = true; wake(); const version = ++seekVersion; clearTimeout(seekTimer);
       // Background windows may receive no animation frames; playing and paused seeks must both settle.
       seekTimer = setTimeout(() => {
         seekTimer = 0;
@@ -222,7 +227,7 @@ export function createLiveSource(info, { onStatus } = {}) {
       load(); wantPlay = wasPlaying;
     },
     fit(w) { scale = w / info.w; if (iframe) iframe.style.transform = `scale(${scale})`; },
-    destroy() { destroyed = true; ready = false; paused = true; wantPlay = false; ++loadVersion; clearInterval(waitTimer); clearTimeout(playTimer); clearSeek(); cancelAnimationFrame(raf); rvfc = []; audio?.pause(); if (audio) { audio.removeAttribute('src'); audio.load(); } iframe?.remove(); win = null; },
+    destroy() { destroyed = true; ready = false; paused = true; wantPlay = false; ++loadVersion; clearInterval(waitTimer); clearTimeout(playTimer); clearSeek(); rvfc = []; audio?.pause(); if (audio) { audio.removeAttribute('src'); audio.load(); } iframe?.remove(); win = null; },
     // the review player calls these on <video>; nothing to do here
     removeAttribute() { }, load() { },
   });
