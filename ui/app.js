@@ -114,7 +114,7 @@ window.addEventListener('focus', softScan); document.addEventListener('visibilit
 // redraw the project list after a scan, unless the user is typing in it; keep the scroll position
 async function refreshProjectList() {
   const name = location.hash.replace(/^#\/?/, '').split('/')[0] || 'projects';
-  if (name !== 'projects' || document.activeElement?.matches('input, textarea, select')) return;
+  if (name !== 'projects' || stopCard || document.activeElement?.matches('input, textarea, select')) return;   // never cut off a film playing in its card
   const main = $('#main'), y = main.scrollTop; await render(); main.scrollTop = y;
 }
 // pages subscribe to other server events (e.g. 'proxy') through this
@@ -220,17 +220,21 @@ async function projectsPage(page) {
   ));
   const grid = h('div', { class: 'grid' }); page.append(grid);
   function draw() {
-    thumbObserver.disconnect();
+    stopCard?.(); thumbObserver.disconnect();
     const q = state.q.toLocaleLowerCase('en-US');
     let list = ps.filter(p => (!q || (p.title + ' ' + p.label).toLocaleLowerCase('en-US').includes(q)) && (!state.status || p.status === state.status) && (!state.family || p.family === state.family) && (!state.root || p.root === state.root));
     const bloat = p => p.finalSize ? p.sizes.total / p.finalSize : 0;
     list.sort({ updated: (a, b) => b.updated - a.updated, size: (a, b) => b.sizes.total - a.sizes.total, bloat: (a, b) => bloat(b) - bloat(a), notes: (a, b) => b.notesOpen - a.notesOpen, name: (a, b) => a.title.localeCompare(b.title, 'en-US') }[state.sort]);
     grid.innerHTML = '';
     if (!list.length) grid.append(h('div', { class: 'empty' }, 'No matching projects.'));
-    for (const p of list.slice(0, 300)) grid.append(projectCard(p));
+    // pinned films first, under their own heading: a long list of clips no longer buries the few finished films
+    const pinned = list.filter(p => p.pinned), rest = list.filter(p => !p.pinned);
+    if (pinned.length) grid.append(h('h2', { class: 'gridhead' }, `Pinned (${pinned.length})`), ...pinned.map(p => projectCard(p, draw)));
+    if (pinned.length && rest.length) grid.append(h('h2', { class: 'gridhead' }, `All other projects (${rest.length})`));
+    for (const p of rest.slice(0, 300)) grid.append(projectCard(p, draw));
   }
   draw();
-  return () => { thumbObserver.disconnect(); recent.dispose(); };
+  return () => { stopCard?.(); thumbObserver.disconnect(); recent.dispose(); };
 }
 // load a card's picture only when it scrolls into view
 const thumbObserver = new IntersectionObserver(entries => {
@@ -246,27 +250,46 @@ const thumbObserver = new IntersectionObserver(entries => {
   }
 }, { rootMargin: '200px' });
 function tile(k, v, onclick) { return h('div', { class: 'tile' + (onclick ? ' click' : ''), onclick }, h('div', { class: 'k' }, k), h('div', { class: 'v' }, v)); }
-function projectCard(p) {
+// A click on a card's picture plays its film right there; one film at a time. "Open project" leads to the review.
+let stopCard = null;
+function playInCard(thumb, p) {
+  stopCard?.();
+  const video = h('video', { class: 'cardvideo', src: '/media?p=' + encodeURIComponent(p.latestPath), controls: true, playsinline: true, preload: 'auto', onclick: e => e.stopPropagation() });
+  const stop = () => { if (stopCard === stop) stopCard = null; video.pause(); video.removeAttribute('src'); video.load(); video.remove(); thumb.classList.remove('playing'); };
+  video.addEventListener('ended', stop);
+  video.addEventListener('error', () => { if (!video.isConnected || !video.hasAttribute('src')) return; stop(); toast('This film cannot be played here. Open the project instead.', true); });
+  stopCard = stop; thumb.classList.add('playing'); thumb.append(video);
+  video.play().catch(() => { });   // refused or interrupted: the controls are there to press play
+}
+async function pinProject(p, after) {
+  try { await api(`/api/project/${p.id}/meta`, { method: 'POST', body: { pinned: !p.pinned } }); p.pinned = !p.pinned; after?.(); }
+  catch (e) { toast('Could not change the pin: ' + e.message, true); }
+}
+function projectCard(p, redraw) {
   const out = p.sizes?.output || 0, junk = (p.sizes?.total || 0) - out;
   const ratio = p.finalSize ? p.sizes.total / p.finalSize : 0;
-  // the picture plays the film; the rest of the card opens the project page
-  const thumb = h('div', { class: 'thumb' + (p.outputsCount ? ' playable' : ''), title: p.live ? 'Live preview from the latest code' : p.outputsCount ? 'Play the latest render' : null,
-    onclick: e => { e.stopPropagation(); openProject(p); } },
+  // "[Group] Film" shows as the film's name with the group as a label, so names do not all start alike
+  const [, group, name] = /^\[([^\]]+)\]\s*(\S.*)$/s.exec(p.title) || [null, null, p.title];
+  // the picture plays the film in place; the rest of the card opens the project
+  const thumb = h('div', { class: 'thumb' + (p.outputsCount ? ' playable' : ''), title: p.latestPath ? 'Play the latest render here' : p.live ? 'Live preview from the latest code' : null,
+    onclick: e => { e.stopPropagation(); if (p.latestPath) { if (!thumb.classList.contains('playing')) playInCard(thumb, p); } else openProject(p); } },
     p.latestDur ? h('span', { class: 'dur' }, DUR(p.latestDur)) : null, p.outputsCount ? h('span', { class: 'play' }, '▶') : null,
     p.live ? h('span', { class: 'livebadge', title: 'Live preview available: plays from code, no render needed' }, '● live') : null);
   if (!p.outputsCount) thumb.append(h('div', { class: 'noimg' }, p.emptyNote || 'no video yet'));
   if (p.outputsCount || p.live) { thumb.dataset.thumb = p.id; thumb.dataset.version = p.thumbVersion || p.updated || ''; if (p.live) thumb.dataset.live = '1'; thumbObserver.observe(thumb); }
   return h('div', { class: 'card', onclick: () => openProject(p) }, thumb,
     h('div', { class: 'body' },
-      h('div', { class: 't', title: p.label }, p.title),
-      h('div', { class: 'meta' }, pill(p.status, (PROJECT_STATUS_LABEL[p.status] || p.status) + (p.statusAuto && p.status !== 'in-progress' ? '*' : '')), pill('fam', FAMILY[p.family] || p.family), p.notesOpen ? pill('open', p.notesOpen + (p.notesOpen === 1 ? ' note' : ' notes')) : null),
+      h('div', { class: 't', title: p.title + '\n' + p.label }, name),
+      h('div', { class: 'meta' }, pill(p.status, (PROJECT_STATUS_LABEL[p.status] || p.status) + (p.statusAuto && p.status !== 'in-progress' ? '*' : '')), group ? pill('fam', group) : pill('fam', FAMILY[p.family] || p.family), p.notesOpen ? pill('open', p.notesOpen + (p.notesOpen === 1 ? ' note' : ' notes')) : null),
       h('div', { class: 'meta' }, h('span', {}, GB(p.sizes?.total)), p.finalSize ? h('span', { class: ratio > 3 ? 'red' : 'muted' }, `final ${GB(p.finalSize)}${ratio > 1.5 ? ` · ${ratio.toFixed(1)}×` : ''}`) : null, h('span', { class: 'spacer' }), h('span', { class: 'dim' }, AGO(p.updated)),
         ),
       h('div', { class: 'cardfoot' },
+        h('button', { class: 'ghost cardlink', title: 'Open the film to review it', onclick: e => { e.stopPropagation(); openProject(p); } }, 'Open project'),
         h('span', { class: 'dim' }, p.notesTotal ? `${p.notesTotal} notes` : ''),
         p.live ? h('button', { class: 'ghost cardlink', onclick: e => { e.stopPropagation(); openProject(p); } }, 'Live code') : null,
-        p.latest ? h('button', { class: 'ghost cardlink', title: 'Latest saved MP4; may differ from the live code', onclick: e => { e.stopPropagation(); location.hash = `#/review/${p.id}/${encodeURIComponent(p.latest)}`; } }, 'Latest MP4') : null,
+        p.latest && p.live ? h('button', { class: 'ghost cardlink', title: 'Latest saved MP4; may differ from the live code', onclick: e => { e.stopPropagation(); location.hash = `#/review/${p.id}/${encodeURIComponent(p.latest)}`; } }, 'Latest MP4') : null,
         h('span', { class: 'spacer' }),
+        h('button', { class: 'cardbtn' + (p.pinned ? ' on' : ''), title: p.pinned ? 'Unpin' : 'Pin to the top', 'aria-pressed': String(!!p.pinned), onclick: e => { e.stopPropagation(); pinProject(p, redraw); } }, '📌'),
         h('button', { class: 'cardbtn', title: 'Open folder in file manager', onclick: e => { e.stopPropagation(); openFolder(p.id); } }, '📂'),
         h('button', { class: 'cardbtn', title: `Remove project… (from the list or to the ${trashName()})`, onclick: e => { e.stopPropagation(); removeProject(p, () => render()); } }, '🗑')),
       h('div', { class: 'bloat', title: 'green: videos, orange: intermediate files' }, h('i', { style: { width: (100 * out / Math.max(1, p.sizes?.total)) + '%', background: 'var(--green)' } }), h('i', { style: { width: (100 * junk / Math.max(1, p.sizes?.total)) + '%', background: 'var(--accent)' } })),

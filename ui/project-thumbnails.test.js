@@ -46,3 +46,22 @@ test('missing covers offer the live preview and detached cards receive no image 
   h.intersect([{ target: detached, isIntersecting: true }]); assert.equal(h.images.length, 1);
   card.isConnected = false; h.images[0].onload(); assert.equal(card.style.backgroundImage, undefined);
 });
+
+test('a card plays its film in place, one at a time, and opens the project from its own button', () => {
+  const code = source.slice(source.indexOf('// A click on a card\'s picture'), source.indexOf('async function pinProject'));
+  const made = [];
+  const context = { encodeURIComponent, toast() { }, h: (tag, attrs) => {
+    const el = { tag, ...attrs, on: {}, isConnected: true, paused: true, addEventListener(k, f) { this.on[k] = f; }, hasAttribute: () => true, removeAttribute() { }, load() { },
+      play() { this.paused = false; return Promise.resolve(); }, pause() { this.paused = true; }, remove() { this.isConnected = false; } };
+    made.push(el); return el;
+  } };
+  vm.createContext(context); vm.runInContext(code + ';globalThis.playInCard = playInCard;', context);
+  const thumb = () => { const c = new Set(); return { classList: { add: x => c.add(x), remove: x => c.delete(x), contains: x => c.has(x) }, append() { } }; };
+  const one = thumb(), two = thumb();
+  context.playInCard(one, { latestPath: '/films/a b.mp4' });
+  assert.equal(made[0].src, '/media?p=%2Ffilms%2Fa%20b.mp4'); assert.equal(made[0].paused, false); assert.ok(one.classList.contains('playing'));
+  context.playInCard(two, { latestPath: '/films/c.mp4' });
+  assert.equal(made[0].isConnected, false); assert.equal(one.classList.contains('playing'), false); assert.ok(two.classList.contains('playing'));
+  made[1].on.ended(); assert.equal(two.classList.contains('playing'), false);
+  assert.match(source, /onclick: e => \{ e\.stopPropagation\(\); openProject\(p\); \} \}, 'Open project'\)/);
+});
