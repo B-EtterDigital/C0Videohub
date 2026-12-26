@@ -159,24 +159,36 @@ export function createMixer({ media, projectId, live, dur, range, clips, clipUrl
   function start() {
     if (!graph()) return;
     active = true; M = { volume: media.volume ?? 1, muted: !!media.muted }; master.gain.value = M.muted ? 0 : M.volume;
-    ac.resume?.().catch(() => { });
     for (const l of layers) if (l.audio && !audios.has(l.id)) {
       const a = new Audio(l.audio); a.preload = 'auto'; a.crossOrigin = 'anonymous'; audios.set(l.id, a);
       try { const g = ac.createGain(); ac.createMediaElementSource(a).connect(g); g.connect(master); nodes.set(l.id, g); } catch { }
     }
     media.muted = true; lastRate = media.playbackRate || 1;
     for (const ev of ['play', 'pause', 'seeked', 'ratechange']) media.addEventListener(ev, onMedia);
-    timer = setInterval(() => sync(false), 500); envTimer = setInterval(applyEnv, 50);
+    setRunning(!media.paused);
     scheduleClips();
   }
+  // A connected compressor keeps processing silence even when every stem is paused.
+  function setRunning(on) {
+    if (on && timer) return;
+    (on ? ac.resume() : ac.suspend()).catch(e => toast('Could not switch mixer playback: ' + e.message, true));
+    if (on) {
+      timer = setInterval(() => sync(false), 500); envTimer = setInterval(applyEnv, 50);
+    } else {
+      clearInterval(timer); clearInterval(envTimer); timer = envTimer = 0;
+    }
+  }
   function stop() {
-    active = false; clearInterval(timer); clearInterval(envTimer);
+    active = false; setRunning(false);
     for (const ev of ['play', 'pause', 'seeked', 'ratechange']) media.removeEventListener(ev, onMedia);
     for (const a of audios.values()) a.pause();
     stopClips();
     media.volume = M.volume; media.muted = M.muted;   // the master's state goes back to the player
   }
-  const onMedia = (e) => { sync(true); applyEnv(); if (e.type === 'pause') stopClips(); else scheduleClips(); };
+  function onMedia(e) {
+    if (e.type === 'play' || e.type === 'pause') setRunning(!media.paused);
+    sync(true); applyEnv(); if (e.type === 'pause') stopClips(); else scheduleClips();
+  }
   function sync(force) {
     if (!active) return;
     if (!media.muted) media.muted = true;   // the stems are the sound now
@@ -185,7 +197,7 @@ export function createMixer({ media, projectId, live, dur, range, clips, clipUrl
       const a = audios.get(l.id); if (!a) continue;
       a.volume = 1; a.playbackRate = rate;
       if ((force || on) && a.readyState >= 1 && Math.abs(a.currentTime - t) > 0.15) try { a.currentTime = t; } catch { }
-      if (on && a.paused) { ac?.resume?.(); a.play().catch(() => { }); } else if (!on && !a.paused) a.pause();
+      if (on && a.paused) a.play().catch(() => { }); else if (!on && !a.paused) a.pause();
     }
     if (rate !== lastRate) { lastRate = rate; scheduleClips(); }   // the live page fires no ratechange
   }
