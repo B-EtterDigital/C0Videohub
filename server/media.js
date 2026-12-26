@@ -151,12 +151,20 @@ async function pump() {
   } finally { working = false; }
 }
 
+// An ffmpeg without the GPL parts (the one C0VIBE ships) has no libx264; its H.264 encoder is OpenH264, which takes a
+// bitrate instead of a quality and has no B-frames or scene-cut keyframes to turn off.
+const COPY_X264 = ['-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24', '-keyint_min', '6', '-sc_threshold', '0', '-bf', '0'];   // 24, not 20: a 1080p film's copy was 1.15 GB (GOP 6 costs a lot); copies made before stay
+const COPY_OPENH264 = ['-c:v', 'libopenh264', '-b:v', '8M', '-maxrate', '12M'];
+export const copyEncoderArgs = list => /\blibx264\b/.test(list) || !/\blibopenh264\b/.test(list) ? COPY_X264 : COPY_OPENH264;
+let copyArgs = null;
+async function copyEncoder() { return copyArgs ??= copyEncoderArgs((await run(TOOLS.ffmpeg, ['-hide_banner', '-encoders'])).stdout); }
+
 async function makeProxy(j) {
   const info = await probe(j.file); const dur = info.dur || 1;
   const tmp = j.out.replace(/\.mp4$/, '.part.mp4');
   j.state = 'running'; emit({ key: j.key, file: j.file, state: 'running', progress: 0 });
-  const args = ['-v', 'error', '-y', '-i', j.file, '-map', '0:v:0', '-map', '0:a:0?', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '24',   // 24, not 20: a 1080p film's copy was 1.15 GB (GOP 6 costs a lot); copies made before stay
-    '-g', '6', '-keyint_min', '6', '-sc_threshold', '0', '-bf', '0', '-vf', "scale='min(1920,iw)':-2", '-pix_fmt', 'yuv420p', '-threads', '4',
+  const args = ['-v', 'error', '-y', '-i', j.file, '-map', '0:v:0', '-map', '0:a:0?', ...await copyEncoder(),
+    '-g', '6', '-vf', "scale='min(1920,iw)':-2", '-pix_fmt', 'yuv420p', '-threads', '4',
     '-c:a', 'aac', '-b:a', '128k', '-movflags', '+faststart', '-progress', 'pipe:1', '-nostats', tmp];
   await new Promise((resolve, reject) => {
     const p = spawn(TOOLS.ffmpeg, args, { windowsHide: true });
